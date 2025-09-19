@@ -485,12 +485,13 @@ class BackendTester:
         
         return all_passed
 
-    def test_search_routes(self):
-        """Test POST /api/search-routes endpoint"""
+    def test_enhanced_route_search(self):
+        """Test POST /api/search-routes with enhanced features"""
         try:
+            # Test basic route search
             test_data = {
                 "start": "Connaught Place",
-                "destination": "India Gate",
+                "destination": "India Gate", 
                 "city": "delhi"
             }
             
@@ -500,31 +501,147 @@ class BackendTester:
                 if "routes" in data and "from" in data and "to" in data and "city" in data:
                     routes = data["routes"]
                     if isinstance(routes, list) and len(routes) > 0:
-                        # Validate route structure
+                        # Validate enhanced route structure with fare calculation
                         sample_route = routes[0]
-                        required_fields = ["id", "route_number", "type", "duration", "fare", "stops", "next_departure", "frequency"]
+                        required_fields = ["id", "route_number", "type", "transport_category", 
+                                         "duration", "distance_km", "base_fare", "total_fare", 
+                                         "stops", "next_departure", "frequency", "status"]
                         
                         if all(field in sample_route for field in required_fields):
-                            route_types = set(route.get("type") for route in routes)
-                            self.log_test("Search Routes API", True, 
-                                        f"Found {len(routes)} routes with types: {route_types}")
-                            return True
+                            # Verify fare calculation is realistic
+                            total_fare = sample_route["total_fare"]
+                            base_fare = sample_route["base_fare"]
+                            if total_fare >= base_fare and total_fare > 0:
+                                self.log_test("Enhanced Route Search", True, 
+                                            f"Found {len(routes)} routes with fare calculation")
+                                
+                                # Test transport type filtering
+                                filtered_data = {**test_data, "transport_type": "government_bus"}
+                                filtered_response = self.session.post(f"{BASE_URL}/search-routes", json=filtered_data)
+                                if filtered_response.status_code == 200:
+                                    filtered_routes = filtered_response.json().get("routes", [])
+                                    if all(r.get("transport_category") == "government_bus" for r in filtered_routes):
+                                        self.log_test("Route Search with Transport Filter", True, 
+                                                    f"Found {len(filtered_routes)} government bus routes")
+                                        return True
+                                    else:
+                                        self.log_test("Route Search with Transport Filter", False, 
+                                                    "", "Filter not working properly")
+                                        return False
+                                else:
+                                    self.log_test("Route Search with Transport Filter", False, 
+                                                "", f"HTTP {filtered_response.status_code}")
+                                    return False
+                            else:
+                                self.log_test("Enhanced Route Search", False, 
+                                            "", f"Invalid fare calculation: total={total_fare}, base={base_fare}")
+                                return False
                         else:
                             missing_fields = [field for field in required_fields if field not in sample_route]
-                            self.log_test("Search Routes API", False, "", f"Missing route fields: {missing_fields}")
+                            self.log_test("Enhanced Route Search", False, 
+                                        "", f"Missing route fields: {missing_fields}")
                             return False
                     else:
-                        self.log_test("Search Routes API", False, "", "No routes found or invalid format")
+                        self.log_test("Enhanced Route Search", False, "", "No routes found or invalid format")
                         return False
                 else:
-                    self.log_test("Search Routes API", False, "", "Missing required fields in response")
+                    self.log_test("Enhanced Route Search", False, "", "Missing required fields in response")
                     return False
             else:
-                self.log_test("Search Routes API", False, "", f"HTTP {response.status_code}: {response.text}")
+                self.log_test("Enhanced Route Search", False, "", f"HTTP {response.status_code}: {response.text}")
                 return False
         except Exception as e:
-            self.log_test("Search Routes API", False, "", str(e))
+            self.log_test("Enhanced Route Search", False, "", str(e))
             return False
+
+    def test_sos_alert_system(self):
+        """Test POST /api/sos-alert endpoint (requires authentication)"""
+        if not self.auth_token:
+            self.log_test("SOS Alert System", False, "", "No auth token available")
+            return False
+            
+        try:
+            sos_data = {
+                "location": {"lat": 28.6139, "lng": 77.2090},
+                "message": "Emergency situation - need immediate help",
+                "emergency_contact": "+91-9876543210"
+            }
+            
+            response = self.session.post(f"{BASE_URL}/sos-alert", json=sos_data)
+            if response.status_code == 200:
+                data = response.json()
+                if "message" in data and "alert_id" in data:
+                    if "successfully" in data["message"].lower():
+                        self.log_test("SOS Alert System", True, 
+                                    f"SOS alert created with ID: {data['alert_id']}")
+                        return True
+                    else:
+                        self.log_test("SOS Alert System", False, "", "Unexpected success message")
+                        return False
+                else:
+                    self.log_test("SOS Alert System", False, "", "Missing message or alert_id in response")
+                    return False
+            else:
+                self.log_test("SOS Alert System", False, "", f"HTTP {response.status_code}: {response.text}")
+                return False
+        except Exception as e:
+            self.log_test("SOS Alert System", False, "", str(e))
+            return False
+
+    def test_enhanced_statistics(self):
+        """Test GET /api/stats/{city} with enhanced status breakdown"""
+        all_passed = True
+        
+        for city in TEST_CITIES:
+            try:
+                response = self.session.get(f"{BASE_URL}/stats/{city}")
+                if response.status_code == 200:
+                    data = response.json()
+                    required_fields = ["city", "active_buses", "active_metros", "active_shuttles", 
+                                     "total_active_vehicles", "total_vehicles", "status_breakdown",
+                                     "total_capacity", "total_occupancy", "occupancy_percentage"]
+                    
+                    if all(field in data for field in required_fields):
+                        # Validate status breakdown structure
+                        status_breakdown = data["status_breakdown"]
+                        if isinstance(status_breakdown, dict):
+                            status_fields = ["running", "stopped", "delayed"]
+                            if all(field in status_breakdown for field in status_fields):
+                                # Validate data consistency
+                                total_status = sum(status_breakdown.values())
+                                active_vehicles = data["total_active_vehicles"]
+                                
+                                if total_status <= active_vehicles:  # Status breakdown should not exceed active vehicles
+                                    self.log_test(f"Enhanced Stats for {city.title()}", True, 
+                                                f"Active: {active_vehicles}, Running: {status_breakdown['running']}, "
+                                                f"Stopped: {status_breakdown['stopped']}, Delayed: {status_breakdown['delayed']}")
+                                else:
+                                    self.log_test(f"Enhanced Stats for {city.title()}", False, 
+                                                "", f"Status breakdown total ({total_status}) exceeds active vehicles ({active_vehicles})")
+                                    all_passed = False
+                            else:
+                                missing_status = [field for field in status_fields if field not in status_breakdown]
+                                self.log_test(f"Enhanced Stats for {city.title()}", False, 
+                                            "", f"Missing status fields: {missing_status}")
+                                all_passed = False
+                        else:
+                            self.log_test(f"Enhanced Stats for {city.title()}", False, 
+                                        "", "status_breakdown is not a dictionary")
+                            all_passed = False
+                    else:
+                        missing_fields = [field for field in required_fields if field not in data]
+                        self.log_test(f"Enhanced Stats for {city.title()}", False, 
+                                    "", f"Missing fields: {missing_fields}")
+                        all_passed = False
+                else:
+                    self.log_test(f"Enhanced Stats for {city.title()}", False, 
+                                "", f"HTTP {response.status_code}: {response.text}")
+                    all_passed = False
+            except Exception as e:
+                self.log_test(f"Enhanced Stats for {city.title()}", False, "", str(e))
+                all_passed = False
+        
+        return all_passed
 
     def test_book_ticket(self):
         """Test POST /api/book-ticket endpoint"""
