@@ -383,6 +383,10 @@ async def book_ticket(booking: BookingRequest):
 async def get_user_bookings(user_id: str):
     """Get user's booking history"""
     bookings = await db.bookings.find({"user_id": user_id}).to_list(100)
+    # Convert ObjectId to string for JSON serialization
+    for booking in bookings:
+        if "_id" in booking:
+            booking["_id"] = str(booking["_id"])
     return {"bookings": bookings}
 
 # WebSocket endpoint for real-time updates
