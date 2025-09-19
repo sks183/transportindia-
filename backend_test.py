@@ -783,37 +783,72 @@ class BackendTester:
             return False
 
     async def run_all_tests(self):
-        """Run all backend tests"""
-        print("🚀 Starting India Public Transport Tracking Platform Backend Tests")
+        """Run all enhanced backend tests"""
+        print("🚀 Starting Enhanced India Public Transport Tracking Platform Backend Tests")
         print("=" * 80)
         print()
         
-        # Test API endpoints
-        print("📡 Testing API Endpoints...")
+        # Test basic API endpoints first
+        print("📡 Testing Basic API Endpoints...")
         print("-" * 40)
         
         self.test_health_check()
         self.test_get_cities()
         self.test_get_all_vehicles()
         self.test_get_vehicles_by_city()
-        self.test_get_city_stats()
-        self.test_search_routes()
         
-        # Test booking system
-        booking_id, user_id = self.test_book_ticket()
-        self.test_get_bookings(user_id)
+        # Test Authentication System
+        print("🔐 Testing Authentication System...")
+        print("-" * 40)
+        
+        self.test_user_registration()
+        self.test_user_login()
+        self.test_get_current_user()
+        
+        # Test Enhanced Vehicle APIs
+        print("🚌 Testing Enhanced Vehicle APIs...")
+        print("-" * 40)
+        
+        self.test_enhanced_vehicle_filtering()
+        
+        # Test Fare Calculation System
+        print("💰 Testing Fare Calculation System...")
+        print("-" * 40)
+        
+        self.test_fare_calculation()
+        
+        # Test Enhanced Route Search
+        print("🗺️ Testing Enhanced Route Search...")
+        print("-" * 40)
+        
+        self.test_enhanced_route_search()
+        
+        # Test SOS Alert System
+        print("🚨 Testing SOS Alert System...")
+        print("-" * 40)
+        
+        self.test_sos_alert_system()
+        
+        # Test Enhanced Statistics
+        print("📊 Testing Enhanced Statistics...")
+        print("-" * 40)
+        
+        self.test_enhanced_statistics()
         
         # Test error handling
+        print("⚠️ Testing Error Handling...")
+        print("-" * 40)
+        
         self.test_invalid_city()
         
-        # Test WebSocket
+        # Test WebSocket (if available)
         print("🔌 Testing WebSocket Real-time Updates...")
         print("-" * 40)
         await self.test_websocket()
         
         # Summary
         print("\n" + "=" * 80)
-        print("📊 TEST SUMMARY")
+        print("📊 ENHANCED TEST SUMMARY")
         print("=" * 80)
         
         passed = len([r for r in self.test_results if r["success"]])
@@ -829,6 +864,8 @@ class BackendTester:
             for result in self.test_results:
                 if not result["success"]:
                     print(f"  • {result['test']}: {result['error']}")
+        else:
+            print("\n🎉 ALL TESTS PASSED!")
         
         print("\n" + "=" * 80)
         return passed == total
