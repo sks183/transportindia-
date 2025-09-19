@@ -294,6 +294,7 @@ class BackendTester:
         except Exception as e:
             self.log_test("Fare Calculation", False, "", str(e))
             return False
+    def test_health_check(self):
         """Test GET /api/ endpoint"""
         try:
             response = self.session.get(f"{BASE_URL}/")
