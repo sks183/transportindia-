@@ -47,6 +47,102 @@ class BackendTester:
             print(f"   Error: {error}")
         print()
 
+    def test_user_registration(self):
+        """Test POST /api/register endpoint"""
+        try:
+            test_user = {
+                "email": self.test_user_email,
+                "phone": "+91-9876543210",
+                "password": "SecurePass123!",
+                "full_name": "Test User"
+            }
+            
+            response = self.session.post(f"{BASE_URL}/register", json=test_user)
+            if response.status_code == 200:
+                data = response.json()
+                required_fields = ["id", "email", "full_name", "is_active", "created_at"]
+                
+                if all(field in data for field in required_fields):
+                    if (data["email"] == test_user["email"] and 
+                        data["full_name"] == test_user["full_name"] and
+                        data["is_active"] == True):
+                        self.log_test("User Registration", True, f"User registered with ID: {data['id']}")
+                        return True
+                    else:
+                        self.log_test("User Registration", False, "", "User data mismatch")
+                        return False
+                else:
+                    missing_fields = [field for field in required_fields if field not in data]
+                    self.log_test("User Registration", False, "", f"Missing fields: {missing_fields}")
+                    return False
+            else:
+                self.log_test("User Registration", False, "", f"HTTP {response.status_code}: {response.text}")
+                return False
+        except Exception as e:
+            self.log_test("User Registration", False, "", str(e))
+            return False
+
+    def test_user_login(self):
+        """Test POST /api/login endpoint"""
+        try:
+            login_data = {
+                "email": self.test_user_email,
+                "password": "SecurePass123!"
+            }
+            
+            response = self.session.post(f"{BASE_URL}/login", json=login_data)
+            if response.status_code == 200:
+                data = response.json()
+                if "access_token" in data and "token_type" in data:
+                    if data["token_type"] == "bearer" and data["access_token"]:
+                        self.auth_token = data["access_token"]
+                        # Set authorization header for future requests
+                        self.session.headers.update({"Authorization": f"Bearer {self.auth_token}"})
+                        self.log_test("User Login", True, "JWT token received and set")
+                        return True
+                    else:
+                        self.log_test("User Login", False, "", "Invalid token type or empty token")
+                        return False
+                else:
+                    self.log_test("User Login", False, "", "Missing access_token or token_type")
+                    return False
+            else:
+                self.log_test("User Login", False, "", f"HTTP {response.status_code}: {response.text}")
+                return False
+        except Exception as e:
+            self.log_test("User Login", False, "", str(e))
+            return False
+
+    def test_get_current_user(self):
+        """Test GET /api/me endpoint (requires authentication)"""
+        if not self.auth_token:
+            self.log_test("Get Current User", False, "", "No auth token available")
+            return False
+            
+        try:
+            response = self.session.get(f"{BASE_URL}/me")
+            if response.status_code == 200:
+                data = response.json()
+                required_fields = ["id", "email", "full_name", "is_active"]
+                
+                if all(field in data for field in required_fields):
+                    if data["email"] == self.test_user_email:
+                        self.log_test("Get Current User", True, f"Retrieved user profile for {data['email']}")
+                        return True
+                    else:
+                        self.log_test("Get Current User", False, "", "Email mismatch in profile")
+                        return False
+                else:
+                    missing_fields = [field for field in required_fields if field not in data]
+                    self.log_test("Get Current User", False, "", f"Missing fields: {missing_fields}")
+                    return False
+            else:
+                self.log_test("Get Current User", False, "", f"HTTP {response.status_code}: {response.text}")
+                return False
+        except Exception as e:
+            self.log_test("Get Current User", False, "", str(e))
+            return False
+
     def test_health_check(self):
         """Test GET /api/ endpoint"""
         try:
