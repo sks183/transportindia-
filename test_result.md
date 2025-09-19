@@ -264,10 +264,12 @@ metadata:
 
 test_plan:
   current_focus:
-    - "Live map with Leaflet and vehicle markers"
-    - "City selection interface with 5 cities"
-    - "Route search and booking interface"
-    - "Live statistics dashboard"
+    - "Authentication System (register, login, me endpoints)"
+    - "Enhanced Vehicle APIs with filtering (transport_type and status)"
+    - "Fare Calculation System with transport categories"
+    - "Enhanced Route Search with fare calculation"
+    - "SOS Alert System with authentication"
+    - "Enhanced Statistics with status breakdown"
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
