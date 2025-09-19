@@ -1,4 +1,5 @@
-from fastapi import FastAPI, APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -9,14 +10,24 @@ import asyncio
 import random
 import math
 from pathlib import Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, EmailStr
 from typing import List, Optional, Dict, Any
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from enum import Enum
+from passlib.context import CryptContext
+from jose import JWTError, jwt
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
+
+# Security
+SECRET_KEY = os.environ.get("SECRET_KEY", "your-secret-key-here")
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
+
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+security = HTTPBearer()
 
 # MongoDB connection
 mongo_url = os.environ['MONGO_URL']
@@ -54,23 +65,59 @@ manager = ConnectionManager()
 class TransportType(str, Enum):
     BUS = "bus"
     METRO = "metro"
+    TRAIN = "train"
+    SHUTTLE = "shuttle"
 
 class VehicleStatus(str, Enum):
-    ACTIVE = "active"
-    INACTIVE = "inactive"
+    RUNNING = "running"
+    STOPPED = "stopped"
+    DELAYED = "delayed"
     MAINTENANCE = "maintenance"
 
-# Models
+class TransportCategory(str, Enum):
+    GOVERNMENT_BUS = "government_bus"
+    PRIVATE_BUS = "private_bus"
+    METRO = "metro"
+    LOCAL_TRAIN = "local_train"
+    PRIVATE_SHUTTLE = "private_shuttle"
+
+# Authentication Models
+class UserCreate(BaseModel):
+    email: EmailStr
+    phone: Optional[str] = None
+    password: str
+    full_name: str
+
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+class User(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    email: EmailStr
+    phone: Optional[str] = None
+    full_name: str
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+
+# Transport Models
 class Vehicle(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     vehicle_number: str
     type: TransportType
+    transport_category: TransportCategory
     route_id: str
     current_location: Dict[str, float]  # {"lat": float, "lng": float}
     status: VehicleStatus
+    is_active: bool
     capacity: int
     current_occupancy: int
     city: str
+    fare_per_km: float
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 class Route(BaseModel):
@@ -82,76 +129,123 @@ class Route(BaseModel):
     stops: List[Dict[str, Any]]
     city: str
     type: TransportType
+    transport_category: TransportCategory
     estimated_duration: int  # minutes
-    fare: float
+    base_fare: float
+    distance_km: float
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-class Stop(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    name: str
-    location: Dict[str, float]  # {"lat": float, "lng": float}
-    city: str
-    type: TransportType
-    routes: List[str]  # route IDs
-    amenities: List[str]
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-
-class BookingRequest(BaseModel):
-    user_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+class FareCalculation(BaseModel):
     route_id: str
-    from_stop: str
-    to_stop: str
-    travel_date: str
-    passenger_count: int
+    transport_type: TransportType
+    transport_category: TransportCategory
+    distance_km: float
+    base_fare: float
     total_fare: float
 
-class Booking(BaseModel):
+class SOSAlert(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     user_id: str
-    route_id: str
-    from_stop: str
-    to_stop: str
-    travel_date: str
-    passenger_count: int
-    total_fare: float
-    booking_status: str = "confirmed"
-    payment_status: str = "paid"
+    location: Dict[str, float]
+    message: str
+    emergency_contact: Optional[str] = None
+    status: str = "active"
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-# Mock data for cities
+# Helper functions
+def verify_password(plain_password, hashed_password):
+    return pwd_context.verify(plain_password, hashed_password)
+
+def get_password_hash(password):
+    return pwd_context.hash(password)
+
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.utcnow() + expires_delta
+    else:
+        expire = datetime.utcnow() + timedelta(minutes=15)
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return encoded_jwt
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+        email: str = payload.get("sub")
+        if email is None:
+            raise credentials_exception
+    except JWTError:
+        raise credentials_exception
+    
+    user = await db.users.find_one({"email": email})
+    if user is None:
+        raise credentials_exception
+    return User(**user)
+
+# Mock data for cities with updated transport categories
 CITIES = {
     "delhi": {
         "name": "Delhi",
         "center": {"lat": 28.6139, "lng": 77.2090},
-        "bounds": {"north": 28.8836, "south": 28.3894, "east": 77.5470, "west": 76.8385}
+        "bounds": {"north": 28.8836, "south": 28.3894, "east": 77.5470, "west": 76.8385},
+        "transport_types": ["government_bus", "metro", "private_shuttle"]
     },
     "mumbai": {
         "name": "Mumbai",
         "center": {"lat": 19.0760, "lng": 72.8777},
-        "bounds": {"north": 19.2966, "south": 18.8820, "east": 73.0778, "west": 72.6702}
+        "bounds": {"north": 19.2966, "south": 18.8820, "east": 73.0778, "west": 72.6702},
+        "transport_types": ["government_bus", "metro", "local_train", "private_shuttle"]
     },
     "bangalore": {
         "name": "Bangalore",
         "center": {"lat": 12.9716, "lng": 77.5946},
-        "bounds": {"north": 13.1394, "south": 12.7804, "east": 77.8137, "west": 77.3754}
+        "bounds": {"north": 13.1394, "south": 12.7804, "east": 77.8137, "west": 77.3754},
+        "transport_types": ["government_bus", "metro", "private_bus", "private_shuttle"]
     },
     "punjab": {
         "name": "Punjab (Chandigarh)",
         "center": {"lat": 30.7333, "lng": 76.7794},
-        "bounds": {"north": 30.8106, "south": 30.6547, "east": 76.8683, "west": 76.6905}
+        "bounds": {"north": 30.8106, "south": 30.6547, "east": 76.8683, "west": 76.6905},
+        "transport_types": ["government_bus", "private_bus"]
     },
     "pune": {
         "name": "Pune",
         "center": {"lat": 18.5204, "lng": 73.8567},
-        "bounds": {"north": 18.6361, "south": 18.4088, "east": 73.9673, "west": 73.7460}
+        "bounds": {"north": 18.6361, "south": 18.4088, "east": 73.9673, "west": 73.7460},
+        "transport_types": ["government_bus", "private_bus", "private_shuttle"]
     }
+}
+
+# Transport category fare rates (per km)
+FARE_RATES = {
+    TransportCategory.GOVERNMENT_BUS: {"base": 5, "per_km": 1.5},
+    TransportCategory.PRIVATE_BUS: {"base": 8, "per_km": 2.0},
+    TransportCategory.METRO: {"base": 10, "per_km": 3.0},
+    TransportCategory.LOCAL_TRAIN: {"base": 5, "per_km": 1.0},
+    TransportCategory.PRIVATE_SHUTTLE: {"base": 15, "per_km": 4.0}
 }
 
 # Mock vehicle data
 vehicles_data = {}
 
+def get_transport_category_from_type(transport_type: str, city: str) -> TransportCategory:
+    """Map transport type to category based on city"""
+    mapping = {
+        "bus": TransportCategory.GOVERNMENT_BUS,
+        "metro": TransportCategory.METRO,
+        "train": TransportCategory.LOCAL_TRAIN,
+        "shuttle": TransportCategory.PRIVATE_SHUTTLE
+    }
+    return mapping.get(transport_type, TransportCategory.GOVERNMENT_BUS)
+
 def generate_mock_vehicles():
-    """Generate mock vehicles for each city"""
+    """Generate mock vehicles for each city with enhanced status"""
     global vehicles_data
     vehicles_data = {}
     
@@ -159,21 +253,25 @@ def generate_mock_vehicles():
         vehicles_data[city_key] = []
         bounds = city_info["bounds"]
         
-        # Generate buses
-        for i in range(15):
+        # Generate government buses
+        for i in range(12):
+            transport_cat = TransportCategory.GOVERNMENT_BUS if i < 8 else TransportCategory.PRIVATE_BUS
             vehicle = {
                 "id": str(uuid.uuid4()),
                 "vehicle_number": f"DL-{random.randint(1000, 9999)}" if city_key == "delhi" else f"{city_key.upper()[:2]}-{random.randint(1000, 9999)}",
                 "type": "bus",
+                "transport_category": transport_cat.value,
                 "route_id": f"route_{city_key}_{i+1}",
                 "current_location": {
                     "lat": random.uniform(bounds["south"], bounds["north"]),
                     "lng": random.uniform(bounds["west"], bounds["east"])
                 },
-                "status": "active",
+                "status": random.choice([VehicleStatus.RUNNING, VehicleStatus.STOPPED, VehicleStatus.DELAYED]).value,
+                "is_active": random.choice([True, True, True, False]),  # 75% active
                 "capacity": random.randint(40, 60),
                 "current_occupancy": random.randint(5, 45),
                 "city": city_key,
+                "fare_per_km": FARE_RATES[transport_cat]["per_km"],
                 "speed": random.uniform(20, 50),  # km/h
                 "direction": random.uniform(0, 360),  # degrees
                 "route_path": generate_route_path(bounds)
@@ -182,25 +280,52 @@ def generate_mock_vehicles():
         
         # Generate metro (only for major cities)
         if city_key in ["delhi", "mumbai", "bangalore"]:
-            for i in range(8):
+            for i in range(6):
                 vehicle = {
                     "id": str(uuid.uuid4()),
                     "vehicle_number": f"M-{random.randint(100, 999)}",
                     "type": "metro",
+                    "transport_category": TransportCategory.METRO.value,
                     "route_id": f"metro_{city_key}_{i+1}",
                     "current_location": {
                         "lat": random.uniform(bounds["south"], bounds["north"]),
                         "lng": random.uniform(bounds["west"], bounds["east"])
                     },
-                    "status": "active",
+                    "status": random.choice([VehicleStatus.RUNNING, VehicleStatus.STOPPED, VehicleStatus.DELAYED]).value,
+                    "is_active": random.choice([True, True, True, True, False]),  # 80% active
                     "capacity": random.randint(300, 500),
                     "current_occupancy": random.randint(50, 400),
                     "city": city_key,
+                    "fare_per_km": FARE_RATES[TransportCategory.METRO]["per_km"],
                     "speed": random.uniform(40, 80),  # km/h
                     "direction": random.uniform(0, 360),  # degrees
                     "route_path": generate_route_path(bounds)
                 }
                 vehicles_data[city_key].append(vehicle)
+        
+        # Generate private shuttles
+        for i in range(5):
+            vehicle = {
+                "id": str(uuid.uuid4()),
+                "vehicle_number": f"PVT-{random.randint(1000, 9999)}",
+                "type": "shuttle",
+                "transport_category": TransportCategory.PRIVATE_SHUTTLE.value,
+                "route_id": f"shuttle_{city_key}_{i+1}",
+                "current_location": {
+                    "lat": random.uniform(bounds["south"], bounds["north"]),
+                    "lng": random.uniform(bounds["west"], bounds["east"])
+                },
+                "status": random.choice([VehicleStatus.RUNNING, VehicleStatus.STOPPED]).value,
+                "is_active": random.choice([True, True, False]),  # 67% active
+                "capacity": random.randint(12, 25),
+                "current_occupancy": random.randint(2, 20),
+                "city": city_key,
+                "fare_per_km": FARE_RATES[TransportCategory.PRIVATE_SHUTTLE]["per_km"],
+                "speed": random.uniform(30, 60),  # km/h
+                "direction": random.uniform(0, 360),  # degrees
+                "route_path": generate_route_path(bounds)
+            }
+            vehicles_data[city_key].append(vehicle)
 
 def generate_route_path(bounds):
     """Generate a simple route path within city bounds"""
@@ -216,6 +341,10 @@ def generate_route_path(bounds):
 def move_vehicle(vehicle):
     """Simulate vehicle movement along route"""
     if not vehicle.get("route_path") or len(vehicle["route_path"]) < 2:
+        return
+    
+    # Only move if vehicle is active and running
+    if not vehicle.get("is_active") or vehicle.get("status") != "running":
         return
     
     current_loc = vehicle["current_location"]
@@ -248,6 +377,15 @@ def move_vehicle(vehicle):
         change = random.randint(-5, 8)
         new_occupancy = max(0, min(vehicle["capacity"], vehicle["current_occupancy"] + change))
         vehicle["current_occupancy"] = new_occupancy
+    
+    # Randomly change status
+    if random.random() < 0.05:  # 5% chance to change status
+        vehicle["status"] = random.choice([VehicleStatus.RUNNING, VehicleStatus.STOPPED, VehicleStatus.DELAYED]).value
+
+def calculate_fare(distance_km: float, transport_category: TransportCategory) -> float:
+    """Calculate fare based on distance and transport category"""
+    rates = FARE_RATES[transport_category]
+    return rates["base"] + (distance_km * rates["per_km"])
 
 async def broadcast_vehicle_updates():
     """Broadcast vehicle updates every 10-15 seconds"""
@@ -256,8 +394,7 @@ async def broadcast_vehicle_updates():
             # Update vehicle positions
             for city_vehicles in vehicles_data.values():
                 for vehicle in city_vehicles:
-                    if vehicle["status"] == "active":
-                        move_vehicle(vehicle)
+                    move_vehicle(vehicle)
             
             # Broadcast updates
             update_message = {
@@ -276,20 +413,86 @@ async def broadcast_vehicle_updates():
 # Initialize mock data
 generate_mock_vehicles()
 
-# API Routes
+# Authentication API Routes
+@api_router.post("/register", response_model=User)
+async def register(user: UserCreate):
+    """Register a new user"""
+    # Check if user already exists
+    existing_user = await db.users.find_one({"email": user.email})
+    if existing_user:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email already registered"
+        )
+    
+    # Hash password and create user
+    hashed_password = get_password_hash(user.password)
+    new_user = User(
+        email=user.email,
+        phone=user.phone,
+        full_name=user.full_name
+    )
+    
+    user_dict = new_user.dict()
+    user_dict["password"] = hashed_password
+    user_dict["created_at"] = user_dict["created_at"].isoformat()
+    
+    await db.users.insert_one(user_dict)
+    return new_user
+
+@api_router.post("/login", response_model=Token)
+async def login(user_credentials: UserLogin):
+    """Login user and return access token"""
+    user = await db.users.find_one({"email": user_credentials.email})
+    if not user or not verify_password(user_credentials.password, user["password"]):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    
+    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = create_access_token(
+        data={"sub": user["email"]}, expires_delta=access_token_expires
+    )
+    
+    return {"access_token": access_token, "token_type": "bearer"}
+
+@api_router.get("/me", response_model=User)
+async def read_users_me(current_user: User = Depends(get_current_user)):
+    """Get current user profile"""
+    return current_user
+
+# Core API Routes
 @api_router.get("/")
 async def root():
-    return {"message": "Public Transport Tracking API", "version": "1.0.0"}
+    return {"message": "Public Transport Tracking API", "version": "2.0.0"}
 
 @api_router.get("/cities")
 async def get_cities():
     return {"cities": CITIES}
 
 @api_router.get("/vehicles/{city}")
-async def get_vehicles_by_city(city: str):
+async def get_vehicles_by_city(city: str, transport_type: Optional[str] = None, status: Optional[str] = None):
     if city not in vehicles_data:
         return {"error": "City not found", "vehicles": []}
-    return {"vehicles": vehicles_data[city]}
+    
+    vehicles = vehicles_data[city]
+    
+    # Filter by transport type if specified
+    if transport_type:
+        vehicles = [v for v in vehicles if v.get("transport_category") == transport_type]
+    
+    # Filter by status if specified
+    if status:
+        if status == "active":
+            vehicles = [v for v in vehicles if v.get("is_active")]
+        elif status == "inactive":
+            vehicles = [v for v in vehicles if not v.get("is_active")]
+        else:
+            vehicles = [v for v in vehicles if v.get("status") == status]
+    
+    return {"vehicles": vehicles}
 
 @api_router.get("/vehicles")
 async def get_all_vehicles():
@@ -301,64 +504,94 @@ async def get_city_stats(city: str):
         return {"error": "City not found"}
     
     vehicles = vehicles_data[city]
-    active_buses = len([v for v in vehicles if v["type"] == "bus" and v["status"] == "active"])
-    active_metros = len([v for v in vehicles if v["type"] == "metro" and v["status"] == "active"])
-    total_capacity = sum(v["capacity"] for v in vehicles if v["status"] == "active")
-    total_occupancy = sum(v["current_occupancy"] for v in vehicles if v["status"] == "active")
+    active_vehicles = [v for v in vehicles if v["is_active"]]
+    
+    active_buses = len([v for v in active_vehicles if v["type"] == "bus"])
+    active_metros = len([v for v in active_vehicles if v["type"] == "metro"])
+    active_shuttles = len([v for v in active_vehicles if v["type"] == "shuttle"])
+    
+    running_count = len([v for v in active_vehicles if v["status"] == "running"])
+    stopped_count = len([v for v in active_vehicles if v["status"] == "stopped"])
+    delayed_count = len([v for v in active_vehicles if v["status"] == "delayed"])
+    
+    total_capacity = sum(v["capacity"] for v in active_vehicles)
+    total_occupancy = sum(v["current_occupancy"] for v in active_vehicles)
     
     return {
         "city": city,
         "active_buses": active_buses,
         "active_metros": active_metros,
+        "active_shuttles": active_shuttles,
+        "total_active_vehicles": len(active_vehicles),
         "total_vehicles": len(vehicles),
+        "status_breakdown": {
+            "running": running_count,
+            "stopped": stopped_count,
+            "delayed": delayed_count
+        },
         "total_capacity": total_capacity,
         "total_occupancy": total_occupancy,
         "occupancy_percentage": round((total_occupancy / total_capacity * 100) if total_capacity > 0 else 0, 1)
     }
 
+@api_router.post("/calculate-fare")
+async def calculate_route_fare(request: dict):
+    """Calculate fare for a route"""
+    transport_category = request.get("transport_category")
+    distance_km = request.get("distance_km", 5.0)
+    
+    try:
+        category = TransportCategory(transport_category)
+        total_fare = calculate_fare(distance_km, category)
+        
+        return {
+            "transport_category": transport_category,
+            "distance_km": distance_km,
+            "base_fare": FARE_RATES[category]["base"],
+            "per_km_rate": FARE_RATES[category]["per_km"],
+            "total_fare": round(total_fare, 2)
+        }
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid transport category")
+
 @api_router.post("/search-routes")
 async def search_routes(request: dict):
-    """Search for routes between two points"""
+    """Search for routes between two points with fare calculation"""
     start = request.get("start")
     destination = request.get("destination")
     city = request.get("city")
+    transport_filter = request.get("transport_type")
     
     if not all([start, destination, city]):
         return {"error": "Missing required parameters"}
     
-    # Mock route search results
-    mock_routes = [
-        {
-            "id": f"route_{city}_1",
-            "route_number": "B-101",
-            "type": "bus",
-            "duration": random.randint(25, 45),
-            "fare": round(random.uniform(10, 50), 2),
-            "stops": random.randint(8, 15),
-            "next_departure": "5 min",
-            "frequency": "Every 10-15 min"
-        },
-        {
-            "id": f"route_{city}_2",
-            "route_number": "M-Red",
-            "type": "metro",
-            "duration": random.randint(15, 30),
-            "fare": round(random.uniform(15, 60), 2),
-            "stops": random.randint(5, 12),
-            "next_departure": "3 min",
-            "frequency": "Every 5-8 min"
-        },
-        {
-            "id": f"route_{city}_3",
-            "route_number": "B-205",
-            "type": "bus",
-            "duration": random.randint(30, 50),
-            "fare": round(random.uniform(8, 35), 2),
-            "stops": random.randint(10, 20),
-            "next_departure": "12 min",
-            "frequency": "Every 15-20 min"
+    # Mock route search results with realistic fares
+    available_transports = CITIES.get(city, {}).get("transport_types", ["government_bus"])
+    
+    if transport_filter:
+        available_transports = [t for t in available_transports if t == transport_filter]
+    
+    mock_routes = []
+    for transport in available_transports[:3]:  # Limit to 3 routes
+        distance = random.uniform(3, 15)  # Random distance in km
+        category = TransportCategory(transport)
+        fare = calculate_fare(distance, category)
+        
+        route = {
+            "id": f"route_{city}_{transport}_{random.randint(1, 100)}",
+            "route_number": f"{transport.upper()[:3]}-{random.randint(100, 999)}",
+            "type": "bus" if "bus" in transport else transport.split("_")[0],
+            "transport_category": transport,
+            "duration": random.randint(15, 45),
+            "distance_km": round(distance, 1),
+            "base_fare": FARE_RATES[category]["base"],
+            "total_fare": round(fare, 2),
+            "stops": random.randint(5, 15),
+            "next_departure": f"{random.randint(2, 15)} min",
+            "frequency": "Every 10-15 min",
+            "status": random.choice(["running", "stopped", "delayed"])
         }
-    ]
+        mock_routes.append(route)
     
     return {
         "routes": mock_routes,
@@ -367,27 +600,25 @@ async def search_routes(request: dict):
         "city": city
     }
 
-@api_router.post("/book-ticket", response_model=Booking)
-async def book_ticket(booking: BookingRequest):
-    """Book a ticket (mock implementation)"""
-    new_booking = Booking(**booking.dict())
+@api_router.post("/sos-alert")
+async def create_sos_alert(alert: dict, current_user: User = Depends(get_current_user)):
+    """Create an SOS alert"""
+    sos_alert = SOSAlert(
+        user_id=current_user.id,
+        location=alert.get("location", {}),
+        message=alert.get("message", "Emergency alert"),
+        emergency_contact=alert.get("emergency_contact")
+    )
     
-    # Store in database
-    booking_dict = new_booking.dict()
-    booking_dict["created_at"] = booking_dict["created_at"].isoformat()
-    await db.bookings.insert_one(booking_dict)
+    alert_dict = sos_alert.dict()
+    alert_dict["created_at"] = alert_dict["created_at"].isoformat()
     
-    return new_booking
-
-@api_router.get("/bookings/{user_id}")
-async def get_user_bookings(user_id: str):
-    """Get user's booking history"""
-    bookings = await db.bookings.find({"user_id": user_id}).to_list(100)
-    # Convert ObjectId to string for JSON serialization
-    for booking in bookings:
-        if "_id" in booking:
-            booking["_id"] = str(booking["_id"])
-    return {"bookings": bookings}
+    await db.sos_alerts.insert_one(alert_dict)
+    
+    # In a real app, this would trigger emergency notifications
+    print(f"🚨 SOS ALERT: User {current_user.email} at {alert['location']}")
+    
+    return {"message": "SOS alert created successfully", "alert_id": sos_alert.id}
 
 # WebSocket endpoint for real-time updates
 @app.websocket("/ws")
