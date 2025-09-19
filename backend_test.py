@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Backend API Testing for India Public Transport Tracking Platform
-Tests all API endpoints and WebSocket functionality
+Enhanced Backend API Testing for India Public Transport Tracking Platform
+Tests all API endpoints including authentication, enhanced filtering, fare calculation, SOS alerts
 """
 
 import requests
@@ -19,10 +19,15 @@ WS_URL = "wss://transportmap.preview.emergentagent.com/ws"
 # Test cities
 TEST_CITIES = ["delhi", "mumbai", "bangalore", "punjab", "pune"]
 
+# Test transport categories
+TRANSPORT_CATEGORIES = ["government_bus", "private_bus", "metro", "local_train", "private_shuttle"]
+
 class BackendTester:
     def __init__(self):
         self.session = requests.Session()
         self.test_results = []
+        self.auth_token = None
+        self.test_user_email = f"testuser_{uuid.uuid4().hex[:8]}@example.com"
         
     def log_test(self, test_name, success, details="", error=""):
         """Log test results"""
