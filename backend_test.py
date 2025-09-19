@@ -143,7 +143,157 @@ class BackendTester:
             self.log_test("Get Current User", False, "", str(e))
             return False
 
-    def test_health_check(self):
+    def test_enhanced_vehicle_filtering(self):
+        """Test GET /api/vehicles/{city} with transport_type and status filtering"""
+        all_passed = True
+        
+        # Test transport_type filtering
+        for city in ["delhi", "mumbai", "bangalore"]:  # Cities with multiple transport types
+            try:
+                # Test filtering by government_bus
+                response = self.session.get(f"{BASE_URL}/vehicles/{city}?transport_type=government_bus")
+                if response.status_code == 200:
+                    data = response.json()
+                    if "vehicles" in data:
+                        vehicles = data["vehicles"]
+                        if all(v.get("transport_category") == "government_bus" for v in vehicles):
+                            self.log_test(f"Filter {city.title()} by Government Bus", True, 
+                                        f"Found {len(vehicles)} government buses")
+                        else:
+                            self.log_test(f"Filter {city.title()} by Government Bus", False, 
+                                        "", "Some vehicles don't match filter")
+                            all_passed = False
+                    else:
+                        self.log_test(f"Filter {city.title()} by Government Bus", False, 
+                                    "", "Missing vehicles field")
+                        all_passed = False
+                else:
+                    self.log_test(f"Filter {city.title()} by Government Bus", False, 
+                                "", f"HTTP {response.status_code}")
+                    all_passed = False
+                    
+                # Test filtering by metro (for major cities)
+                response = self.session.get(f"{BASE_URL}/vehicles/{city}?transport_type=metro")
+                if response.status_code == 200:
+                    data = response.json()
+                    if "vehicles" in data:
+                        vehicles = data["vehicles"]
+                        if all(v.get("transport_category") == "metro" for v in vehicles):
+                            self.log_test(f"Filter {city.title()} by Metro", True, 
+                                        f"Found {len(vehicles)} metro vehicles")
+                        else:
+                            self.log_test(f"Filter {city.title()} by Metro", False, 
+                                        "", "Some vehicles don't match filter")
+                            all_passed = False
+                    else:
+                        self.log_test(f"Filter {city.title()} by Metro", False, 
+                                    "", "Missing vehicles field")
+                        all_passed = False
+                        
+            except Exception as e:
+                self.log_test(f"Filter {city.title()} Transport Types", False, "", str(e))
+                all_passed = False
+        
+        # Test status filtering
+        try:
+            response = self.session.get(f"{BASE_URL}/vehicles/delhi?status=active")
+            if response.status_code == 200:
+                data = response.json()
+                if "vehicles" in data:
+                    vehicles = data["vehicles"]
+                    if all(v.get("is_active") == True for v in vehicles):
+                        self.log_test("Filter by Active Status", True, 
+                                    f"Found {len(vehicles)} active vehicles")
+                    else:
+                        self.log_test("Filter by Active Status", False, 
+                                    "", "Some vehicles are not active")
+                        all_passed = False
+                else:
+                    self.log_test("Filter by Active Status", False, "", "Missing vehicles field")
+                    all_passed = False
+            else:
+                self.log_test("Filter by Active Status", False, "", f"HTTP {response.status_code}")
+                all_passed = False
+                
+            # Test running status filter
+            response = self.session.get(f"{BASE_URL}/vehicles/delhi?status=running")
+            if response.status_code == 200:
+                data = response.json()
+                if "vehicles" in data:
+                    vehicles = data["vehicles"]
+                    if all(v.get("status") == "running" for v in vehicles):
+                        self.log_test("Filter by Running Status", True, 
+                                    f"Found {len(vehicles)} running vehicles")
+                    else:
+                        self.log_test("Filter by Running Status", False, 
+                                    "", "Some vehicles are not running")
+                        all_passed = False
+                else:
+                    self.log_test("Filter by Running Status", False, "", "Missing vehicles field")
+                    all_passed = False
+            else:
+                self.log_test("Filter by Running Status", False, "", f"HTTP {response.status_code}")
+                all_passed = False
+                
+        except Exception as e:
+            self.log_test("Status Filtering", False, "", str(e))
+            all_passed = False
+        
+        return all_passed
+
+    def test_fare_calculation(self):
+        """Test POST /api/calculate-fare endpoint"""
+        try:
+            # Test different transport categories
+            test_cases = [
+                {"transport_category": "government_bus", "distance_km": 5.0, "expected_min": 10, "expected_max": 15},
+                {"transport_category": "private_bus", "distance_km": 3.0, "expected_min": 12, "expected_max": 18},
+                {"transport_category": "metro", "distance_km": 8.0, "expected_min": 30, "expected_max": 40},
+                {"transport_category": "local_train", "distance_km": 10.0, "expected_min": 12, "expected_max": 18},
+                {"transport_category": "private_shuttle", "distance_km": 2.0, "expected_min": 20, "expected_max": 25}
+            ]
+            
+            all_passed = True
+            for test_case in test_cases:
+                response = self.session.post(f"{BASE_URL}/calculate-fare", json=test_case)
+                if response.status_code == 200:
+                    data = response.json()
+                    required_fields = ["transport_category", "distance_km", "base_fare", "per_km_rate", "total_fare"]
+                    
+                    if all(field in data for field in required_fields):
+                        total_fare = data["total_fare"]
+                        if test_case["expected_min"] <= total_fare <= test_case["expected_max"]:
+                            self.log_test(f"Fare Calculation - {test_case['transport_category']}", True, 
+                                        f"Distance: {test_case['distance_km']}km, Fare: ₹{total_fare}")
+                        else:
+                            self.log_test(f"Fare Calculation - {test_case['transport_category']}", False, 
+                                        "", f"Fare ₹{total_fare} outside expected range ₹{test_case['expected_min']}-{test_case['expected_max']}")
+                            all_passed = False
+                    else:
+                        missing_fields = [field for field in required_fields if field not in data]
+                        self.log_test(f"Fare Calculation - {test_case['transport_category']}", False, 
+                                    "", f"Missing fields: {missing_fields}")
+                        all_passed = False
+                else:
+                    self.log_test(f"Fare Calculation - {test_case['transport_category']}", False, 
+                                "", f"HTTP {response.status_code}: {response.text}")
+                    all_passed = False
+            
+            # Test invalid transport category
+            invalid_request = {"transport_category": "invalid_type", "distance_km": 5.0}
+            response = self.session.post(f"{BASE_URL}/calculate-fare", json=invalid_request)
+            if response.status_code == 400:
+                self.log_test("Fare Calculation - Invalid Category", True, "Properly rejects invalid transport category")
+            else:
+                self.log_test("Fare Calculation - Invalid Category", False, 
+                            "", f"Should return 400 for invalid category, got {response.status_code}")
+                all_passed = False
+            
+            return all_passed
+            
+        except Exception as e:
+            self.log_test("Fare Calculation", False, "", str(e))
+            return False
         """Test GET /api/ endpoint"""
         try:
             response = self.session.get(f"{BASE_URL}/")
