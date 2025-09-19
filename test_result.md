@@ -207,10 +207,10 @@ metadata:
 
 test_plan:
   current_focus:
-    - "Public Transport API with cities, vehicles, and routes"
-    - "Real-time WebSocket vehicle updates"
     - "Live map with Leaflet and vehicle markers"
     - "City selection interface with 5 cities"
+    - "Route search and booking interface"
+    - "Live statistics dashboard"
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
